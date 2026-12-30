@@ -75,7 +75,7 @@ Constraints:
   the customer picks. No balance is stored: stamps are counted from the account's paid orders,
   less five for each order with a `loyalty_flavor_id`. That cookie holds real stock, and the
   reservation locks the `users` row so one card cannot pay for two. Orders placed before the
-  card existed (`STAMPS_SINCE`) earn one stamp between them.
+  card existed (`STAMPS_SINCE`) earn no stamps.
 - `sort_order` is where a flavor sits on the menu, counting from 1, and `flavor:move` sets it.
   It is held apart from `created_at` so a flavor can be moved without the row claiming it
   was added at a time it was not. A new flavor takes the next place, at the end.

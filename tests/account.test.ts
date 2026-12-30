@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { claimGuestOrders, syncAccount, updateAccount } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { batchItems, orders, users } from '@/lib/db/schema'
-import { getOrderByCode, getStampCard, listOrdersForAccount, markPaid, releaseOrder, reserve } from '@/lib/orders'
+import { getOrderByCode, getPublicOrder, getStampCard, listOrdersForAccount, markPaid, releaseOrder, reserve } from '@/lib/orders'
 
 import { buyer, resetDatabase, seedWeek } from './helpers'
 
@@ -292,11 +292,14 @@ describe('the stamp card', () => {
     expect(await stamps()).toBe(3)
   })
 
-  it('gives one stamp in total for orders from before the card', async () => {
+  it('gives no stamps for orders from before the card', async () => {
     const { alex, buy, pay, stamps } = await setup()
-    await pay(await buy(4))
-    await pay(await buy(4))
+    const old = await buy(4)
+    await pay(old)
     await db.update(orders).set({ createdAt: new Date('2026-11-01T00:00:00Z') }).where(eq(orders.userId, alex.id))
-    expect(await stamps()).toBe(1)
+    expect(await stamps()).toBe(0)
+    expect((await getPublicOrder(old.orderCode))?.stamps).toBe(0)
+    await pay(await buy(2))
+    expect(await stamps()).toBe(2)
   })
 })

@@ -275,11 +275,17 @@ export type StampCard = {
 // holds its stamps while it is pending, and gives them back when it expires.
 export async function getStampCard(accountId: string, tx: Pick<typeof db, 'select'> = db): Promise<StampCard> {
   const bought = await tx
-    .select({ createdAt: orders.createdAt, quantity: orderItems.quantity, imageUrl: flavors.imageUrl })
+    .select({ quantity: orderItems.quantity, imageUrl: flavors.imageUrl })
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))
     .innerJoin(flavors, eq(flavors.id, orderItems.flavorId))
-    .where(and(eq(orders.userId, accountId), inArray(orders.status, [...COLLECTABLE])))
+    .where(
+      and(
+        eq(orders.userId, accountId),
+        inArray(orders.status, [...COLLECTABLE]),
+        gte(orders.createdAt, STAMPS_SINCE),
+      ),
+    )
     .orderBy(asc(orders.createdAt), asc(flavors.name))
   const spent = await tx
     .select({ id: orders.id })
@@ -288,12 +294,7 @@ export async function getStampCard(accountId: string, tx: Pick<typeof db, 'selec
       and(eq(orders.userId, accountId), isNotNull(orders.loyaltyFlavorId), ne(orders.status, 'expired')),
     )
 
-  const earlier = bought.filter((row) => row.createdAt < STAMPS_SINCE).slice(0, 1)
-  const counted = bought.filter((row) => row.createdAt >= STAMPS_SINCE)
-  const earned = [
-    ...earlier.map((row) => row.imageUrl),
-    ...counted.flatMap((row) => Array<string | null>(row.quantity).fill(row.imageUrl)),
-  ]
+  const earned = bought.flatMap((row) => Array<string | null>(row.quantity).fill(row.imageUrl))
   const current = earned.slice(spent.length * CARD_SIZE)
   return { stamps: current.length, photos: current.slice(0, CARD_SIZE) }
 }
@@ -306,6 +307,8 @@ export type PublicOrder = {
   freeCookieCount: number
   /** The flavor a full stamp card paid for. */
   loyaltyFlavor: string | null
+  /** None for an order from before the card existed. */
+  stamps: number
   /** Whether the order is on an account, and nothing about whose. */
   onAccount: boolean
   pickupStartsAt: Date
@@ -326,6 +329,8 @@ export async function getPublicOrder(orderCode: string): Promise<PublicOrder | n
     pickupFeeCents: found.order.pickupFeeCents,
     freeCookieCount: found.order.freeCookieCount,
     loyaltyFlavor: found.loyaltyFlavor,
+    stamps:
+      found.order.createdAt < STAMPS_SINCE ? 0 : found.lines.reduce((sum, line) => sum + line.quantity, 0),
     onAccount: found.order.userId !== null,
     pickupStartsAt: found.slot.startsAt,
     pickupEndsAt: found.slot.endsAt,

@@ -43,8 +43,7 @@ export default async function OrderPage({ params }: PageProps<"/order/[code]">) 
     current: slot.current,
   }));
 
-  const { lines } = order;
-  const stamps = lines.reduce((sum, line) => sum + line.quantity, 0);
+  const { lines, stamps } = order;
   const pickup = `${formatPt(order.pickupStartsAt, { weekday: "long", month: "short", day: "numeric" })}, ${formatPt(order.pickupStartsAt, { hour: "numeric", minute: "2-digit" })}–${formatPt(order.pickupEndsAt, { hour: "numeric", minute: "2-digit", timeZoneName: "short" })}`;
 
   return (
@@ -99,7 +98,7 @@ export default async function OrderPage({ params }: PageProps<"/order/[code]">) 
         </div>
       </Card>
 
-      {order.status !== "expired" && (
+      {order.status !== "expired" && stamps > 0 && (
         <Card title={`${stamps} ${stamps === 1 ? "stamp" : "stamps"} from this order`} className="mt-6">
           <p className="text-secondary">
             {order.onAccount

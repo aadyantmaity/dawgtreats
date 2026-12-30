@@ -20,7 +20,7 @@ export const DEAL_ON = true
 // flavor the customer picks. Free cookies earn no stamps.
 export const CARD_SIZE = 5
 
-// Orders placed before the card existed earn one stamp between them, not one per cookie.
+// Orders placed before the card existed earn no stamps.
 export const STAMPS_SINCE = new Date('2026-12-29T08:00:00Z')
 
 // Collecting on a weekday evening costs this, once, however many cookies are in the order.
