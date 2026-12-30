@@ -37,7 +37,7 @@ export default async function CheckoutPage() {
   const card = account ? await getStampCard(account.id) : null;
   const choices: SlotChoice[] = slots.map((slot) => ({
     id: slot.id,
-    day: formatPt(slot.startsAt, { weekday: "long" }),
+    day: formatPt(slot.startsAt, { weekday: "long", month: "short", day: "numeric" }),
     window: formatSlotRange(slot.startsAt, slot.endsAt),
     spotsLeft: slot.capacity - slot.bookedCount,
     weekday: isWeekdayPickup(slot.startsAt),

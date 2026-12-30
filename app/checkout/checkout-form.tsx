@@ -83,15 +83,12 @@ function SlotPicker({
                 className="sr-only"
               />
               <span className="flex min-w-0 flex-col">
-                <span className="text-sm font-medium">
-                  {slot.day} {slot.window}
+                <span className="text-sm font-medium">{slot.day}</span>
+                <span className="text-sm text-secondary group-has-checked:text-on-action">
+                  {slot.window}
+                  {/* The row already names the day, so the charge does not have to. */}
+                  {slot.weekday && !slot.closing && ` · +${formatCents(WEEKDAY_CENTS)}`}
                 </span>
-                {/* The row already names the day, so the charge does not have to. */}
-                {slot.weekday && !slot.closing && (
-                  <span className="text-xs text-secondary group-has-checked:text-on-action">
-                    +{formatCents(WEEKDAY_CENTS)}
-                  </span>
-                )}
               </span>
               {/* The count sets its own colour, so on the chosen row it would stay grey on
                   ink. Chosen wins. */}
@@ -115,6 +112,7 @@ function SlotPicker({
 }
 
 // A full card buys a flavor by name, so it is chosen here rather than left to the baker.
+// These are checkboxes because a radio cannot be cleared, and no pick keeps the stamps.
 function RewardPicker({
   choices,
   value,
@@ -125,19 +123,19 @@ function RewardPicker({
   onChange: (id: string) => void;
 }) {
   const tile =
-    "flex cursor-pointer items-center justify-center rounded-control-sm border border-default p-3 text-center text-sm font-medium transition ease-spring hover:bg-hover has-checked:border-transparent has-checked:bg-success has-checked:text-success has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-focus";
+    "flex cursor-pointer flex-col items-center justify-center gap-2 rounded-control-sm border border-default p-3 text-center text-sm font-medium transition ease-spring hover:bg-hover has-checked:border-transparent has-checked:bg-success has-checked:text-success has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-focus";
   return (
     <Card title="Your free cookie is ready" className="order-3 lg:order-2 lg:col-span-2">
       <p className="mb-4 text-sm text-secondary">You filled your stamp card. Pick a flavor.</p>
       <fieldset className="grid grid-cols-2 gap-2 sm:grid-cols-3">
         <legend className="sr-only">Free cookie flavor</legend>
         {choices.map((flavor) => (
-          <label key={flavor.id} className={`${tile} flex-col gap-2`}>
+          <label key={flavor.id} className={tile}>
             <input
-              type="radio"
+              type="checkbox"
               name="reward"
               checked={flavor.id === value}
-              onChange={() => onChange(flavor.id)}
+              onChange={() => onChange(flavor.id === value ? "" : flavor.id)}
               className="sr-only"
             />
             {flavor.imageUrl && (
@@ -152,16 +150,6 @@ function RewardPicker({
             {flavor.name}
           </label>
         ))}
-        <label className={`${tile} col-span-full`}>
-          <input
-            type="radio"
-            name="reward"
-            checked={value === ""}
-            onChange={() => onChange("")}
-            className="sr-only"
-          />
-          Save it for later
-        </label>
       </fieldset>
     </Card>
   );
@@ -203,6 +191,12 @@ function OrderSummary({
             <span className="tabular-nums">{formatCents(0)}</span>
           </li>
         )}
+        {reward && (
+          <li className="flex justify-between gap-4 text-success">
+            <span>1 × Free {reward}</span>
+            <span className="tabular-nums">{formatCents(0)}</span>
+          </li>
+        )}
       </ul>
       {fee > 0 && (
         <div className="mt-2 flex justify-between gap-4 text-secondary">
@@ -214,7 +208,6 @@ function OrderSummary({
         <span>Total</span>
         <span className="tabular-nums">{formatCents(total)}</span>
       </div>
-      {reward && <p className="mt-2 text-sm text-success">Plus a free {reward} from your stamp card</p>}
       {stampNote && <p className="mt-2 text-sm text-secondary">{stampNote}</p>}
     </Card>
   );
@@ -362,13 +355,7 @@ export function CheckoutForm({
       })
     : [];
   const reward = rewards.find((item) => item.id === rewardId) ?? null;
-  const after = (card?.stamps ?? 0) + count - (reward ? CARD_SIZE : 0);
-  const stampNote =
-    !cardFull
-      ? null
-      : `${count} ${count === 1 ? "stamp" : "stamps"} from this order. ${
-          after >= CARD_SIZE ? "That fills your card." : `Then you have ${after} of ${CARD_SIZE}.`
-        }`;
+  const stampNote = cardFull ? `${count} ${count === 1 ? "stamp" : "stamps"} from this order` : null;
   const summary = {
     rows,
     total,
