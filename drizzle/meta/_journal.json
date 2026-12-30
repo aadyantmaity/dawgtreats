@@ -141,6 +141,13 @@
       "when": 1794258056657,
       "tag": "0019_quiet_pretty_boy",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798588501151,
+      "tag": "0020_high_namorita",
+      "breakpoints": true
     }
   ]
 }

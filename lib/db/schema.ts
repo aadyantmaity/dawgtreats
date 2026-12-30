@@ -30,7 +30,7 @@ export const users = pgTable('users', {
   name: text('name'),
   phone: text('phone'),
   role: userRole('role').notNull().default('customer'),
-  // One free cookie per account, redeemed whenever they like. Set the moment it is claimed,
+  // One free cookie per account, given with its next order. Set the moment it is claimed,
   // in the same transaction that takes the order, so it cannot be claimed twice.
   freeCookieUsedAt: timestamp('free_cookie_used_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -144,6 +144,10 @@ export const orders = pgTable('orders', {
   // its size, plus the account's own one if it was spent here. Nothing comes off the
   // total, so this is a note to whoever packs the order rather than a line of money.
   freeCookieCount: integer('free_cookie_count').notNull().default(0),
+  // The account's one free cookie is in this order, so an unpaid order can hand it back.
+  usedAccountCookie: boolean('used_account_cookie').notNull().default(false),
+  // The flavor a full stamp card paid for. It holds real stock, unlike a surprise cookie.
+  loyaltyFlavorId: uuid('loyalty_flavor_id').references(() => flavors.id, { onDelete: 'restrict' }),
   stripeSessionId: text('stripe_session_id').unique(),
   reservedUntil: timestamp('reserved_until', { withTimezone: true }),
   paidAt: timestamp('paid_at', { withTimezone: true }),

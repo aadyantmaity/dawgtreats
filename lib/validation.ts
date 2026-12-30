@@ -186,10 +186,8 @@ const contact = {
 export const checkoutSchema = z.object({
   ...contact,
   pickupSlotId: z.uuid(MESSAGES.slotRequired),
-  // Asked for rather than assumed: a free cookie nobody wanted still spends the one they
-  // had. Optional, so a caller that never offers one does not have to say so. The server
-  // checks the account actually has it to spend.
-  freeCookie: z.boolean().optional(),
+  // The flavor to take for a full stamp card. The server counts the stamps itself.
+  loyaltyFlavorId: z.uuid('That flavor is no longer on the menu').optional(),
   items: z
     .array(
       z.object({

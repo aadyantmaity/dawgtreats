@@ -35,9 +35,13 @@ function summarise(orders: PickupOrder[]) {
     for (const line of order.lines) {
       byFlavor.set(line.name, (byFlavor.get(line.name) ?? 0) + line.quantity);
     }
+    // Its flavor is promised, so it is baked and bagged like one that was paid for.
+    if (order.loyaltyFlavor) {
+      byFlavor.set(order.loyaltyFlavor, (byFlavor.get(order.loyaltyFlavor) ?? 0) + 1);
+    }
   }
   return {
-    cookies: orders.reduce((sum, order) => sum + order.cookieCount, 0),
+    cookies: [...byFlavor.values()].reduce((sum, quantity) => sum + quantity, 0),
     money: orders.reduce((sum, order) => sum + order.totalCents, 0),
     left: orders.filter((order) => order.status !== "picked_up").length,
     flavors: [...byFlavor].map(([name, quantity]) => ({ name, quantity })),
@@ -80,11 +84,10 @@ export async function PickupPanel() {
   const all = groups.flatMap((group) => group.orders);
   const left = all.filter((order) => order.status !== "picked_up").length;
   const waiting = all.filter((order) => order.status !== "picked_up");
-  const cookies = waiting.reduce((sum, order) => sum + order.cookieCount, 0);
   // Counted apart from the cookies to bag, because nobody paid for these and the flavor
   // is the baker's pick: they are a number to remember, not a line in the breakdown.
   const free = waiting.reduce((sum, order) => sum + order.freeCookieCount, 0);
-  const toBag = summarise(waiting).flavors;
+  const { cookies, flavors: toBag } = summarise(waiting);
 
   return (
     <div>

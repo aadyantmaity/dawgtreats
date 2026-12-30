@@ -18,6 +18,7 @@ type Order = {
   phone: string | null;
   cookieCount: number;
   freeCookieCount: number;
+  loyaltyFlavor: string | null;
   lines: { name: string; quantity: number }[];
 };
 
@@ -68,6 +69,12 @@ export function OrderCard({ order }: { order: Order }) {
             <Badge tone="success" className="gap-1">
               <IconGift className="size-3" aria-hidden />
               {order.freeCookieCount === 1 ? "Free cookie" : `${order.freeCookieCount} free`}
+            </Badge>
+          )}
+          {order.loyaltyFlavor && (
+            <Badge tone="success" className="gap-1">
+              <IconGift className="size-3" aria-hidden />
+              Free {order.loyaltyFlavor}
             </Badge>
           )}
         </div>

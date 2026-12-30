@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import { claimGuestOrders, syncAccount, updateAccount } from '@/lib/auth'
 import { db } from '@/lib/db'
-import { orders, users } from '@/lib/db/schema'
-import { listOrdersForAccount, reserve } from '@/lib/orders'
+import { batchItems, orders, users } from '@/lib/db/schema'
+import { getOrderByCode, getStampCard, listOrdersForAccount, markPaid, releaseOrder, reserve } from '@/lib/orders'
 
 import { buyer, resetDatabase, seedWeek } from './helpers'
 
@@ -117,12 +117,12 @@ describe('what an account can see', () => {
 })
 
 describe('the free cookie', () => {
-  it('is claimed once and marked on the order', async () => {
+  it('comes with the first order, without asking', async () => {
     const week = await seedWeek({ stock: { Snickerdoodle: 20 }, capacity: 20 })
     const alex = await account('alex@example.com')
 
     const first = await reserve(
-      { ...buyer, email: alex.email, pickupSlotId: week.slotIds[0], freeCookie: true,
+      { ...buyer, email: alex.email, pickupSlotId: week.slotIds[0],
         items: [{ flavorId: week.flavorIds.Snickerdoodle, quantity: 1 }] },
       alex.id,
     )
@@ -132,12 +132,12 @@ describe('the free cookie', () => {
     expect(after.freeCookieUsedAt).not.toBeNull()
   })
 
-  it('cannot be claimed twice', async () => {
+  it('comes only once', async () => {
     const week = await seedWeek({ stock: { Snickerdoodle: 20 }, capacity: 20 })
     const alex = await account('alex@example.com')
     const order = () =>
       reserve(
-        { ...buyer, email: alex.email, pickupSlotId: week.slotIds[0], freeCookie: true,
+        { ...buyer, email: alex.email, pickupSlotId: week.slotIds[0],
           items: [{ flavorId: week.flavorIds.Snickerdoodle, quantity: 1 }] },
         alex.id,
       )
@@ -153,7 +153,7 @@ describe('the free cookie', () => {
     const guest = await reserve({
       ...buyer,
       pickupSlotId: week.slotIds[0],
-      freeCookie: true,
+     
       items: [{ flavorId: week.flavorIds.Snickerdoodle, quantity: 1 }],
     })
     expect(guest.freeCookieCount).toBe(0)
@@ -164,7 +164,7 @@ describe('the free cookie', () => {
     const alex = await account('alex@example.com')
 
     const order = await reserve(
-      { ...buyer, email: alex.email, pickupSlotId: week.slotIds[0], freeCookie: true,
+      { ...buyer, email: alex.email, pickupSlotId: week.slotIds[0],
         items: [{ flavorId: week.flavorIds.Snickerdoodle, quantity: 3 }] },
       alex.id,
     )
@@ -179,13 +179,124 @@ describe('the free cookie', () => {
     const items = [{ flavorId: week.flavorIds.Snickerdoodle, quantity: 2 }]
 
     const paid = await reserve(
-      { ...buyer, email: alex.email, pickupSlotId: week.slotIds[0], freeCookie: true, items },
+      { ...buyer, email: alex.email, pickupSlotId: week.slotIds[0], items },
       alex.id,
     )
     const plain = await reserve(
-      { ...buyer, email: alex.email, pickupSlotId: week.slotIds[0], freeCookie: false, items },
+      { ...buyer, email: alex.email, pickupSlotId: week.slotIds[0], items },
       alex.id,
     )
     expect(paid.totalCents).toBe(plain.totalCents)
+  })
+})
+
+describe('the stamp card', () => {
+  const flavors = { Snickerdoodle: 40, Biscoff: 3 }
+
+  async function setup() {
+    const week = await seedWeek({ stock: flavors, capacity: 40 })
+    const alex = await account('alex@example.com')
+    const buy = (quantity: number, extra: { loyaltyFlavorId?: string } = {}, as: string | null = alex.id) =>
+      reserve(
+        { ...buyer, email: alex.email, pickupSlotId: week.slotIds[0], ...extra,
+          items: [{ flavorId: week.flavorIds.Snickerdoodle, quantity }] },
+        as,
+      )
+    const pay = async (order: { orderId: string; totalCents: number }) =>
+      markPaid(order.orderId, { paymentIntentId: `pi_${order.orderId}`, amountCents: order.totalCents })
+    const left = async (name: keyof typeof flavors) =>
+      (await db.select().from(batchItems).where(eq(batchItems.flavorId, week.flavorIds[name])))[0].quantityRemaining
+    const stamps = async () => (await getStampCard(alex.id)).stamps
+    return { week, alex, buy, pay, left, stamps, biscoff: week.flavorIds.Biscoff }
+  }
+
+  it('counts one stamp for each cookie, once it is paid for', async () => {
+    const { buy, pay, stamps } = await setup()
+    const order = await buy(2)
+    expect(await stamps()).toBe(0)
+    await pay(order)
+    expect(await stamps()).toBe(2)
+  })
+
+  it('spends five stamps and one cookie of stock, and keeps the rest', async () => {
+    const { buy, pay, stamps, left, biscoff } = await setup()
+    await pay(await buy(6))
+    const order = await buy(1, { loyaltyFlavorId: biscoff })
+
+    expect(order.totalCents).toBe(300)
+    expect(await left('Biscoff')).toBe(2)
+    expect(await stamps()).toBe(1)
+    await pay(order)
+    expect(await stamps()).toBe(2)
+    expect((await getOrderByCode(order.orderCode))?.loyaltyFlavor).toBe('Biscoff')
+  })
+
+  it('holds both cookies when the free one is a flavor in the cart', async () => {
+    const { buy, pay, left, week } = await setup()
+    await pay(await buy(5))
+    await buy(2, { loyaltyFlavorId: week.flavorIds.Snickerdoodle })
+    expect(await left('Snickerdoodle')).toBe(40 - 5 - 3)
+  })
+
+  it('refuses a card that is not full, and takes nothing', async () => {
+    const { buy, pay, left, biscoff } = await setup()
+    await pay(await buy(4))
+    await expect(buy(1, { loyaltyFlavorId: biscoff })).rejects.toThrow('4 of 5 stamps')
+    expect(await left('Biscoff')).toBe(3)
+    expect(await left('Snickerdoodle')).toBe(36)
+  })
+
+  it('pays for one free cookie when two checkouts use the card at once', async () => {
+    const { buy, pay, left, stamps, biscoff } = await setup()
+    await pay(await buy(5))
+    const tries = await Promise.allSettled([1, 2, 3, 4].map(() => buy(1, { loyaltyFlavorId: biscoff })))
+    expect(tries.filter((t) => t.status === 'fulfilled')).toHaveLength(1)
+    expect(await left('Biscoff')).toBe(2)
+    expect(await stamps()).toBe(0)
+  })
+
+  it('gives everything back when the checkout is never paid', async () => {
+    const { buy, pay, left, stamps, biscoff } = await setup()
+    await pay(await buy(5))
+    const order = await buy(1, { loyaltyFlavorId: biscoff })
+    await releaseOrder(order.orderId)
+
+    expect(await stamps()).toBe(5)
+    expect(await left('Biscoff')).toBe(3)
+    expect(await left('Snickerdoodle')).toBe(35)
+  })
+
+  it('moves the account cookie to the next order when the first is never paid', async () => {
+    const { alex, buy } = await setup()
+    const first = await buy(1)
+    expect(first.freeCookieCount).toBe(1)
+    await releaseOrder(first.orderId)
+    const [after] = await db.select().from(users).where(eq(users.id, alex.id))
+    expect(after.freeCookieUsedAt).toBeNull()
+    expect((await buy(1)).freeCookieCount).toBe(1)
+  })
+
+  it('leaves a spent account cookie spent when another order expires', async () => {
+    const { alex, buy, pay } = await setup()
+    await pay(await buy(1))
+    await releaseOrder((await buy(1)).orderId)
+    const [after] = await db.select().from(users).where(eq(users.id, alex.id))
+    expect(after.freeCookieUsedAt).not.toBeNull()
+  })
+
+  it('gives a guest no free cookie, and the stamps once they sign in', async () => {
+    const { alex, buy, pay, left, stamps, biscoff } = await setup()
+    await pay(await buy(3, { loyaltyFlavorId: biscoff }, null))
+    expect(await left('Biscoff')).toBe(3)
+    await claimGuestOrders(alex)
+    expect(await stamps()).toBe(3)
+  })
+
+  it('gives one stamp in total for orders from before the card', async () => {
+    const { alex, buy, pay, stamps } = await setup()
+    await pay(await buy(4))
+    await pay(await buy(4))
+    await db.update(orders).set({ createdAt: new Date('2026-11-01T00:00:00Z') }).where(eq(orders.userId, alex.id))
+    expect(await stamps()).toBe(1)
   })
 })

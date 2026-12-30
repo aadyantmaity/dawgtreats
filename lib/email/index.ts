@@ -2,7 +2,7 @@ import 'server-only'
 
 import { reportIssue } from '@/lib/errors'
 import type { MenuItem } from '@/lib/inventory'
-import { formatCents } from '@/lib/money'
+import { CARD_SIZE, formatCents } from '@/lib/money'
 import { getOrderByCode } from '@/lib/orders'
 import { EMAIL_BACKDROP, PALETTE } from '@/lib/palette'
 import { PICKUP_PLACE, formatClosesAt, formatPt } from '@/lib/weeks'
@@ -169,10 +169,11 @@ function orderLink(orderCode: string): string {
 }
 
 function confirmationText(order: NonNullable<Awaited<ReturnType<typeof getOrderByCode>>>): string {
-  const { order: o, lines, slot } = order
+  const { order: o, lines, slot, loyaltyFlavor } = order
   const items = lines.map((l) => `  ${l.quantity} x ${l.name}  ${formatCents(l.unitPriceCents * l.quantity)}`)
   if (o.pickupFeeCents > 0) items.push(`  Weekday pickup  +${formatCents(o.pickupFeeCents)}`)
   if (o.freeCookieCount > 0) items.push(`  ${freeCookieLine(o.freeCookieCount)}`)
+  if (loyaltyFlavor) items.push(`  ${loyaltyLine(loyaltyFlavor)}`)
 
   return [
     `Thanks ${firstName(o.name)}, your cookies are paid for.`,
@@ -190,6 +191,8 @@ function confirmationText(order: NonNullable<Awaited<ReturnType<typeof getOrderB
     'Show this code when you arrive.',
     '',
     'Need another time? Change it on your order page.',
+    '',
+    stampLine(lines, o.userId !== null),
     '',
     `Your order: ${orderLink(o.orderCode)}`,
     '',
@@ -213,8 +216,20 @@ export function freeCookieLine(count: number): string {
     : `${count} free cookies - surprise flavors, in the bag`
 }
 
+function loyaltyLine(flavor: string): string {
+  return `Free ${flavor} - from your stamp card`
+}
+
+function stampLine(lines: { quantity: number }[], onAccount: boolean): string {
+  const stamps = lines.reduce((sum, line) => sum + line.quantity, 0)
+  const earned = `${stamps} ${stamps === 1 ? 'stamp' : 'stamps'}`
+  return onAccount
+    ? `This order put ${earned} on your card. ${CARD_SIZE} stamps get you a free cookie.`
+    : `This order earned ${earned}. Sign in with this email to keep them. ${CARD_SIZE} stamps get you a free cookie.`
+}
+
 function confirmationHtml(order: NonNullable<Awaited<ReturnType<typeof getOrderByCode>>>): string {
-  const { order: o, lines, slot } = order
+  const { order: o, lines, slot, loyaltyFlavor } = order
   const items = lines
     .map(
       (l) => `<tr><td bgcolor="${PALETTE.white}" style="background-color:${PALETTE.white};padding:8px 0;border-bottom:1px solid ${PALETTE.linen};font-size:16px;color:${PALETTE.ink};">
@@ -241,11 +256,14 @@ ${codeBlock('Show this at pickup', o.orderCode)}
     ${items}
     ${feeRow(o.pickupFeeCents)}
     ${o.freeCookieCount > 0 ? `<tr><td bgcolor="${PALETTE.white}" style="background-color:${PALETTE.white};padding:8px 0;font-size:15px;color:${PALETTE.sage700};">${escapeHtml(freeCookieLine(o.freeCookieCount))}</td></tr>` : ''}
+    ${loyaltyFlavor ? `<tr><td bgcolor="${PALETTE.white}" style="background-color:${PALETTE.white};padding:8px 0;font-size:15px;color:${PALETTE.sage700};">${escapeHtml(loyaltyLine(loyaltyFlavor))}</td></tr>` : ''}
     <tr><td bgcolor="${PALETTE.white}" style="background-color:${PALETTE.white};padding:10px 0;font-size:16px;font-weight:600;color:${PALETTE.ink};">Total ${formatCents(o.totalCents)}</td></tr>
   </table>
 </td></tr>
 ${linkButton(orderLink(o.orderCode), 'Your order')}
 ${footerLines([
+  stampLine(lines, o.userId !== null),
+  '',
   TERMS,
   '',
   'Reply here if something comes up.',
@@ -279,13 +297,14 @@ export async function sendConfirmation(orderCode: string): Promise<boolean> {
 }
 
 function ownerText(order: NonNullable<Awaited<ReturnType<typeof getOrderByCode>>>): string {
-  const { order: o, lines, slot } = order
+  const { order: o, lines, slot, loyaltyFlavor } = order
 
   return [
     `${o.name} just ordered.`,
     '',
     `Code: ${o.orderCode}`,
     ...lines.map((l) => `  ${l.quantity} x ${l.name}`),
+    ...(loyaltyFlavor ? [`  ${loyaltyLine(loyaltyFlavor)}`] : []),
     `  Total: ${formatCents(o.totalCents)}`,
     '',
     `Picking up ${pickupWindow(slot)}.`,

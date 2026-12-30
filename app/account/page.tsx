@@ -4,9 +4,10 @@ import { PickupPanel } from "@/app/pickup/pickup-panel";
 import { StatsPanel } from "@/app/stats/stats-panel";
 import { OrderList } from "@/components/order-list";
 import { SignInWithGoogle } from "@/components/sign-in";
+import { StampCard } from "@/components/stamp-card";
 import { Card } from "@/components/ui/card";
 import { currentAccount, currentAdmin } from "@/lib/auth";
-import { listOrdersForAccount } from "@/lib/orders";
+import { getStampCard, listOrdersForAccount } from "@/lib/orders";
 import { IconLogout } from "@tabler/icons-react";
 
 export const dynamic = "force-dynamic";
@@ -20,18 +21,23 @@ export default async function AccountPage() {
       <main className="mx-auto w-full max-w-2xl flex-1 animate-fade py-12">
         <h1 className="text-4xl font-semibold">Your account</h1>
         <p className="mt-3 mb-8 text-secondary">
-          Sign in to see past orders and save your details. You never need an account to order.
+          Sign in to collect stamps, see past orders and save your details. You never need an account to order.
         </p>
         <SignInWithGoogle />
       </main>
     );
   }
 
-  const [orders, admin] = await Promise.all([listOrdersForAccount(account.id), currentAdmin()]);
+  const [orders, card, admin] = await Promise.all([
+    listOrdersForAccount(account.id),
+    getStampCard(account.id),
+    currentAdmin(),
+  ]);
 
   const yours = (
     <div>
-      <ContactDetails name={account.name} phone={account.phone} />
+      <StampCard {...card} />
+      <ContactDetails name={account.name} phone={account.phone} className="mt-6" />
       <h2 className="mt-10 mb-4 text-2xl font-semibold">Past orders</h2>
       {orders.length === 0 ? (
         <Card>

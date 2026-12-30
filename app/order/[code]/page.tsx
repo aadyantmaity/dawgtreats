@@ -5,7 +5,7 @@ import { notFound } from "next/navigation";
 import { ChangeSlot, type SlotChoice } from "@/app/order/[code]/change-slot";
 import { OrderStatus } from "@/app/order/[code]/order-status";
 import { Card } from "@/components/ui/card";
-import { formatCents } from "@/lib/money";
+import { CARD_SIZE, formatCents } from "@/lib/money";
 import { getPublicOrder, listSlotsForOrder } from "@/lib/orders";
 import { PICKUP_PLACE, formatPt } from "@/lib/weeks";
 import { cache } from "react";
@@ -44,6 +44,7 @@ export default async function OrderPage({ params }: PageProps<"/order/[code]">) 
   }));
 
   const { lines } = order;
+  const stamps = lines.reduce((sum, line) => sum + line.quantity, 0);
   const pickup = `${formatPt(order.pickupStartsAt, { weekday: "long", month: "short", day: "numeric" })}, ${formatPt(order.pickupStartsAt, { hour: "numeric", minute: "2-digit" })}–${formatPt(order.pickupEndsAt, { hour: "numeric", minute: "2-digit", timeZoneName: "short" })}`;
 
   return (
@@ -65,6 +66,12 @@ export default async function OrderPage({ params }: PageProps<"/order/[code]">) 
             {order.freeCookieCount === 1
               ? "Plus one free cookie, a surprise flavor"
               : `Plus ${order.freeCookieCount} free cookies, surprise flavors`}
+          </p>
+        )}
+        {order.loyaltyFlavor && (
+          <p className="mb-3 flex items-center gap-2 font-medium text-success">
+            <IconGift className="size-4 shrink-0" aria-hidden />
+            Plus a free {order.loyaltyFlavor} from your stamp card
           </p>
         )}
         <ul className="flex flex-col gap-2">
@@ -91,6 +98,19 @@ export default async function OrderPage({ params }: PageProps<"/order/[code]">) 
           <span>{formatCents(order.totalCents)}</span>
         </div>
       </Card>
+
+      {order.status !== "expired" && (
+        <Card title={`${stamps} ${stamps === 1 ? "stamp" : "stamps"} from this order`} className="mt-6">
+          <p className="text-secondary">
+            {order.onAccount
+              ? `${CARD_SIZE} stamps get you a free cookie, any flavor you like.`
+              : `Sign in with the email on this order to keep them. ${CARD_SIZE} stamps get you a free cookie.`}
+          </p>
+          <Link href="/account" className="mt-2 inline-flex min-h-control items-center underline">
+            {order.onAccount ? "See your stamp card" : "Sign in"}
+          </Link>
+        </Card>
+      )}
 
       <Link href="/" className="mt-6 inline-flex min-h-control items-center underline">
         Back to the menu

@@ -167,14 +167,6 @@ export function CartView({ menu, ordersOpen }: { menu: MenuItem[]; ordersOpen: b
         </ul>
       </Card>
 
-      {deal.freeCookies > 0 && (
-        <p className="text-sm text-success">
-          {deal.freeCookies === 1
-            ? "Plus one free cookie, a surprise flavor"
-            : `Plus ${deal.freeCookies} free cookies, surprise flavors`}
-        </p>
-      )}
-
       <div className="flex items-center justify-between">
         <span className="text-secondary">
           <span className="font-semibold text-primary">{shownCount}</span>{" "}

@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
@@ -8,13 +9,15 @@ import { CartNotices, EmptyCart, reconcile, useCart } from "@/components/cart";
 import { track } from "@/lib/analytics/track";
 import { Button } from "@/components/ui/button";
 import { SignInWithGoogle } from "@/components/sign-in";
+import { StampCard } from "@/components/stamp-card";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/loading";
 import { Message } from "@/components/ui/message";
 import { messageFromBody } from "@/lib/errors";
 import type { MenuItem } from "@/lib/inventory";
-import { WEEKDAY_CENTS, formatCents, priceOrder } from "@/lib/money";
+import { CARD_SIZE, WEEKDAY_CENTS, formatCents, priceOrder } from "@/lib/money";
+import type { StampCard as Stamps } from "@/lib/orders";
 import { LIMITS, MESSAGES, emailError, formatPhoneInput, nameError, phoneError } from "@/lib/validation";
 import { IconCalendarX, IconLock } from "@tabler/icons-react";
 
@@ -111,16 +114,73 @@ function SlotPicker({
   );
 }
 
+// A full card buys a flavor by name, so it is chosen here rather than left to the baker.
+function RewardPicker({
+  choices,
+  value,
+  onChange,
+}: {
+  choices: MenuItem[];
+  value: string;
+  onChange: (id: string) => void;
+}) {
+  const tile =
+    "flex cursor-pointer items-center justify-center rounded-control-sm border border-default p-3 text-center text-sm font-medium transition ease-spring hover:bg-hover has-checked:border-transparent has-checked:bg-success has-checked:text-success has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-focus";
+  return (
+    <Card title="Your free cookie is ready" className="order-3 lg:order-2 lg:col-span-2">
+      <p className="mb-4 text-sm text-secondary">You filled your stamp card. Pick a flavor.</p>
+      <fieldset className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        <legend className="sr-only">Free cookie flavor</legend>
+        {choices.map((flavor) => (
+          <label key={flavor.id} className={`${tile} flex-col gap-2`}>
+            <input
+              type="radio"
+              name="reward"
+              checked={flavor.id === value}
+              onChange={() => onChange(flavor.id)}
+              className="sr-only"
+            />
+            {flavor.imageUrl && (
+              <Image
+                src={flavor.imageUrl}
+                alt=""
+                width={200}
+                height={200}
+                className="cookie-cutout size-20 object-contain"
+              />
+            )}
+            {flavor.name}
+          </label>
+        ))}
+        <label className={`${tile} col-span-full`}>
+          <input
+            type="radio"
+            name="reward"
+            checked={value === ""}
+            onChange={() => onChange("")}
+            className="sr-only"
+          />
+          Save it for later
+        </label>
+      </fieldset>
+    </Card>
+  );
+}
+
 function OrderSummary({
   rows,
   total,
-  free,
+  welcome,
+  reward,
+  stampNote,
   fee,
   className,
 }: {
   rows: Row[];
   total: number;
-  free: number;
+  welcome: boolean;
+  reward: string | null;
+  stampNote: string | null;
   fee: number;
   className: string;
 }) {
@@ -135,6 +195,14 @@ function OrderSummary({
             <span className="tabular-nums">{formatCents(row.priceCents * row.quantity)}</span>
           </li>
         ))}
+        {welcome && (
+          <li className="flex justify-between gap-4 text-success">
+            <span>
+              1 × New account free cookie
+            </span>
+            <span className="tabular-nums">{formatCents(0)}</span>
+          </li>
+        )}
       </ul>
       {fee > 0 && (
         <div className="mt-2 flex justify-between gap-4 text-secondary">
@@ -146,14 +214,8 @@ function OrderSummary({
         <span>Total</span>
         <span className="tabular-nums">{formatCents(total)}</span>
       </div>
-      {/* Under the total, because a free cookie is in the bag rather than on the bill. */}
-      {free > 0 && (
-        <p className="mt-2 text-sm text-success">
-          {free === 1
-            ? "Plus one free cookie, a surprise flavor"
-            : `Plus ${free} free cookies, surprise flavors`}
-        </p>
-      )}
+      {reward && <p className="mt-2 text-sm text-success">Plus a free {reward} from your stamp card</p>}
+      {stampNote && <p className="mt-2 text-sm text-secondary">{stampNote}</p>}
     </Card>
   );
 }
@@ -210,15 +272,17 @@ export function CheckoutForm({
   slots,
   zone,
   contact,
-  signedIn,
-  freeCookieToSpend,
+  card,
+  welcome,
 }: {
   menu: MenuItem[];
   slots: SlotChoice[];
   zone: string;
   contact: { name: string; email: string; phone: string };
-  signedIn: boolean;
-  freeCookieToSpend: boolean;
+  /** Null for a guest, who has no card to count. */
+  card: Stamps | null;
+  /** The account's one free cookie is unspent, so this order gets it. */
+  welcome: boolean;
 }) {
   const { lines, count, clear } = useCart();
   const router = useRouter();
@@ -241,7 +305,7 @@ export function CheckoutForm({
   const [phone, setPhone] = useState(formatPhoneInput(contact.phone));
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [freeCookie, setFreeCookie] = useState(false);
+  const [rewardId, setRewardId] = useState("");
   const [touched, setTouched] = useState({ name: false, email: false, phone: false });
   const [seenSlots, setSeenSlots] = useState(slots);
   if (seenSlots !== slots) {
@@ -289,6 +353,51 @@ export function CheckoutForm({
       ? [`${row.name}: only ${row.remaining} left. Lower it in your cart to continue.`]
       : [],
   );
+  // The cart gets its cookies first, so a flavor it empties cannot also be the free one.
+  const cardFull = card !== null && card.stamps >= CARD_SIZE;
+  const rewards = cardFull
+    ? menu.filter((item) => {
+        const wanted = rows.find((row) => row.id === item.id)?.quantity ?? 0;
+        return item.remaining === null || item.remaining > wanted;
+      })
+    : [];
+  const reward = rewards.find((item) => item.id === rewardId) ?? null;
+  const after = (card?.stamps ?? 0) + count - (reward ? CARD_SIZE : 0);
+  const stampNote =
+    !cardFull
+      ? null
+      : `${count} ${count === 1 ? "stamp" : "stamps"} from this order. ${
+          after >= CARD_SIZE ? "That fills your card." : `Then you have ${after} of ${CARD_SIZE}.`
+        }`;
+  const summary = {
+    rows,
+    total,
+    welcome,
+    reward: reward?.name ?? null,
+    stampNote,
+    fee: deal.feeCents,
+  };
+  // Rendered twice, like the order summary. A guest sees the stamps this cart is worth.
+  // A full card is the flavor picker instead, so it is not shown again here.
+  const stampCard = (className: string) =>
+    cardFull ? null : (
+      <StampCard
+        stamps={card?.stamps ?? 0}
+        photos={card?.photos ?? []}
+        adding={rows.flatMap((row) => Array<string | null>(row.quantity).fill(row.imageUrl))}
+        title={card ? undefined : `Sign in to get ${count === 1 ? "this stamp" : "these stamps"}`}
+        className={className}
+      >
+        {card ? null : (
+          <>
+            <p className="mb-4 text-sm text-secondary">
+              Your first order with an account also comes with a free cookie.
+            </p>
+            <SignInWithGoogle next="/checkout" />
+          </>
+        )}
+      </StampCard>
+    );
   // The server refuses a cart over the per-order cap, so the page must refuse it first and
   // say by how much. Otherwise Pay is pressable and answers with a 400 and no way forward.
   const overCap = count > LIMITS.perOrderMax;
@@ -326,7 +435,7 @@ export function CheckoutForm({
           email,
           phone,
           pickupSlotId: slotId,
-          freeCookie,
+          loyaltyFlavorId: reward?.id,
           items: rows.map((row) => ({ flavorId: row.id, quantity: row.quantity })),
         }),
       });
@@ -374,9 +483,12 @@ export function CheckoutForm({
     >
       <CartNotices className="order-1 mt-8 empty:mt-0 lg:col-span-2" />
       {/* Rendered twice: above the fields on a phone, beside them on a laptop. */}
-      <OrderSummary rows={rows} total={total} free={deal.freeCookies} fee={deal.feeCents} className="order-2 lg:hidden" />
+      <OrderSummary {...summary} className="order-2 lg:hidden" />
+      {stampCard("order-2 lg:hidden")}
 
-      <Card title="Pickup time" className="order-3 lg:col-span-2">
+      {rewards.length > 0 && <RewardPicker choices={rewards} value={reward?.id ?? ""} onChange={setRewardId} />}
+
+      <Card title="Pickup time" className={`order-3 lg:col-span-2 ${rewards.length > 0 ? "lg:order-4" : ""}`}>
         {open.length === 0 ? (
           <p className="flex items-start gap-2 text-secondary">
             <IconCalendarX aria-hidden className="mt-0.5 size-4 shrink-0" />
@@ -460,8 +572,10 @@ export function CheckoutForm({
 
       {/* Last on a phone, where the sticky bar already carries Pay, and beside the pickup
           card on a laptop. */}
-      <div className="order-6 flex flex-col gap-6 lg:order-4">
-      <OrderSummary rows={rows} total={total} free={deal.freeCookies} fee={deal.feeCents} className="max-lg:hidden" />
+      <div
+        className={`order-6 flex flex-col gap-6 ${rewards.length > 0 ? "lg:order-3" : "lg:order-4"} lg:row-span-3`}
+      >
+      <OrderSummary {...summary} className="max-lg:hidden" />
       {shortfalls.length > 0 && (
         <div className="flex flex-col gap-2" role="status">
           {shortfalls.map((note) => (
@@ -504,42 +618,9 @@ export function CheckoutForm({
 
       <p className="text-sm text-tertiary">No refunds or cancellations.</p>
 
+      {stampCard("max-lg:hidden")}
+
       </div>
-
-      {/* Nothing comes off the total, so this is not part of the money: it is a note to
-          whoever packs the bag. Asked for rather than given, because a cookie nobody wanted
-          still spends the one they had. */}
-      {freeCookieToSpend && (
-        <label className="order-5 flex cursor-pointer items-start gap-3 rounded-card border border-default bg-surface p-5 lg:order-6">
-          <input
-            type="checkbox"
-            checked={freeCookie}
-            onChange={(event) => setFreeCookie(event.target.checked)}
-            className="mt-0.5 size-5 shrink-0 accent-action"
-          />
-          <span>
-            <span className="font-medium">Use your free cookie</span>
-            <span className="mt-1 block text-sm text-secondary">
-              A surprise flavor. One per account.
-            </span>
-          </span>
-        </label>
-      )}
-
-      {/* An aside to the checkout, never a step in it: beside the fields it would fill on a
-          laptop, and before Pay on a phone. Signing in leaves the page, so the cart lives in
-          storage and comes back. */}
-      {!signedIn && (
-        <div className="order-5 rounded-card border border-default bg-surface p-5 lg:order-6">
-          <p className="font-medium">Make an account</p>
-          <p className="mt-1 text-sm text-secondary">
-            Then every order you place is listed on the orders page.
-          </p>
-          <div className="mt-4">
-            <SignInWithGoogle next="/checkout" />
-          </div>
-        </div>
-      )}
 
       <PayBar count={count} total={total} ready={!blocked && !incomplete} blocked={blocked} pending={pending} />
     </form>

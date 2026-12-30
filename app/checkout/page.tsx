@@ -3,6 +3,7 @@ import Link from "next/link";
 import { CheckoutForm, type SlotChoice } from "@/app/checkout/checkout-form";
 import { currentAccount } from "@/lib/auth";
 import { getMenu, listSlots } from "@/lib/inventory";
+import { getStampCard } from "@/lib/orders";
 import {
   PICKUP_PLACE,
   formatClosesAt,
@@ -33,6 +34,7 @@ export default async function CheckoutPage() {
   }
 
   const [menu, slots, account] = await Promise.all([getMenu(week.id), listSlots(week.id, true), currentAccount()]);
+  const card = account ? await getStampCard(account.id) : null;
   const choices: SlotChoice[] = slots.map((slot) => ({
     id: slot.id,
     day: formatPt(slot.startsAt, { weekday: "long" }),
@@ -56,8 +58,8 @@ export default async function CheckoutPage() {
         slots={choices}
         zone={ptZone(slots[0]?.startsAt ?? week.ordersCloseAt)}
         contact={{ name: account?.name ?? "", email: account?.email ?? "", phone: account?.phone ?? "" }}
-        signedIn={Boolean(account)}
-        freeCookieToSpend={Boolean(account) && account?.freeCookieUsedAt === null}
+        card={card}
+        welcome={account?.freeCookieUsedAt === null}
       />
     </main>
   );

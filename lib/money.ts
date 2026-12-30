@@ -16,6 +16,13 @@ export const DEAL_SIZE = 3
 // Whether the offer stands. Off, three cookies earn nothing and no page mentions it.
 export const DEAL_ON = true
 
+// Every cookie an account pays for is one stamp. A full card is one free cookie, in a
+// flavor the customer picks. Free cookies earn no stamps.
+export const CARD_SIZE = 5
+
+// Orders placed before the card existed earn one stamp between them, not one per cookie.
+export const STAMPS_SINCE = new Date('2026-12-29T08:00:00Z')
+
 // Collecting on a weekday evening costs this, once, however many cookies are in the order.
 // It is a charge on the handover rather than on the cookies, so it earns nothing: a fee
 // is not a cookie, and three cookies on a Tuesday earn the same one free cookie.

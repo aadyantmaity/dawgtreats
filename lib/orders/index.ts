@@ -1,11 +1,12 @@
 import 'server-only'
 
-import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 
 import { db } from '@/lib/db'
 import { batchItems, flavors, orderItems, orders, payments, pickupSlots, stripeEvents, users } from '@/lib/db/schema'
 import { DomainError, reportIssue } from '@/lib/errors'
-import { priceOrder } from '@/lib/money'
+import { CARD_SIZE, STAMPS_SINCE, priceOrder } from '@/lib/money'
 import { ORDER_CODE_ALPHABET, type CheckoutInput } from '@/lib/validation'
 import { addDays, getOrderableWeek, isPickupBookable, isWeekdayPickup, ptToUtc } from '@/lib/weeks'
 
@@ -56,19 +57,22 @@ export async function reserve(input: CheckoutInput, accountId?: string | null): 
   const week = await getOrderableWeek()
   if (!week) throw new DomainError('Orders are closed right now', 409)
 
+  // A free cookie leaves the shelf like a sold one, so it is held with the rest. When the
+  // cart has the same flavor, one statement takes both.
+  const rewardId = accountId ? input.loyaltyFlavorId : undefined
+  const held = new Map(input.items.map((item) => [item.flavorId, item.quantity]))
+  if (rewardId) held.set(rewardId, (held.get(rewardId) ?? 0) + 1)
+
   const priced = await db
     .select({ id: flavors.id, name: flavors.name, priceCents: flavors.priceCents })
     .from(flavors)
     .where(
       and(
-        inArray(
-          flavors.id,
-          input.items.map((item) => item.flavorId),
-        ),
+        inArray(flavors.id, [...held.keys()]),
         eq(flavors.active, true),
       ),
     )
-  if (priced.length !== input.items.length) {
+  if (priced.length !== held.size) {
     throw new DomainError('Something on the menu changed. Refresh and try again.', 409)
   }
   const byId = new Map(priced.map((flavor) => [flavor.id, flavor]))
@@ -83,25 +87,25 @@ export async function reserve(input: CheckoutInput, accountId?: string | null): 
   for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
     try {
       return await db.transaction(async (tx) => {
-        for (const item of input.items) {
-          const held = await tx
+        for (const [flavorId, quantity] of held) {
+          const taken = await tx
             .update(batchItems)
-            .set({ quantityRemaining: sql`${batchItems.quantityRemaining} - ${item.quantity}` })
+            .set({ quantityRemaining: sql`${batchItems.quantityRemaining} - ${quantity}` })
             .where(
               and(
                 eq(batchItems.weekId, week.id),
-                eq(batchItems.flavorId, item.flavorId),
-                gte(batchItems.quantityRemaining, item.quantity),
+                eq(batchItems.flavorId, flavorId),
+                gte(batchItems.quantityRemaining, quantity),
               ),
             )
             .returning({ id: batchItems.id })
 
-          if (held.length === 0) {
+          if (taken.length === 0) {
             const [row] = await tx
               .select({ remaining: batchItems.quantityRemaining })
               .from(batchItems)
-              .where(and(eq(batchItems.weekId, week.id), eq(batchItems.flavorId, item.flavorId)))
-            const name = byId.get(item.flavorId)!.name
+              .where(and(eq(batchItems.weekId, week.id), eq(batchItems.flavorId, flavorId)))
+            const name = byId.get(flavorId)!.name
             throw new DomainError(
               row && row.remaining > 0
                 ? `Only ${row.remaining} ${name} left`
@@ -151,18 +155,34 @@ export async function reserve(input: CheckoutInput, accountId?: string | null): 
         // told, and the fee to the window the database just booked.
         const { totalCents, feeCents, freeCookies } = priceOrder(lines, isWeekdayPickup(booked[0].startsAt))
 
+        // An account's first order gets its one free cookie without asking.
         // Claimed by the same update that reads it, so two checkouts at once cannot both
         // take the one cookie: the second finds the column already set and comes back empty.
         // Nothing comes off the total, so a refused claim is not a pricing problem. The
         // account's cookie stacks on the ones the order earned on its size.
         let freeCookieCount = freeCookies
-        if (input.freeCookie && accountId) {
+        let usedAccountCookie = false
+        if (accountId) {
           const claimed = await tx
             .update(users)
             .set({ freeCookieUsedAt: new Date() })
             .where(and(eq(users.id, accountId), isNull(users.freeCookieUsedAt)))
             .returning({ id: users.id })
           freeCookieCount += claimed.length
+          usedAccountCookie = claimed.length > 0
+        }
+
+        // The account row is the lock: a second checkout waits here, then counts the first
+        // one's cookie as spent. One card cannot pay for two.
+        if (rewardId && accountId) {
+          await tx.select({ id: users.id }).from(users).where(eq(users.id, accountId)).for('update')
+          const { stamps } = await getStampCard(accountId, tx)
+          if (stamps < CARD_SIZE) {
+            throw new DomainError(
+              `Your stamp card has ${stamps} of ${CARD_SIZE} stamps. Refresh and try again.`,
+              409,
+            )
+          }
         }
 
         const reservedUntil = new Date(Date.now() + HOLD_MINUTES * 60_000)
@@ -178,6 +198,8 @@ export async function reserve(input: CheckoutInput, accountId?: string | null): 
             totalCents,
             pickupFeeCents: feeCents,
             freeCookieCount,
+            usedAccountCookie,
+            loyaltyFlavorId: rewardId ?? null,
             reservedUntil,
             userId: accountId ?? null,
           })
@@ -236,7 +258,44 @@ export async function getOrderByCode(orderCode: string) {
     .from(pickupSlots)
     .where(eq(pickupSlots.id, order.pickupSlotId))
 
-  return { order, lines, slot }
+  const [reward] = order.loyaltyFlavorId
+    ? await db.select({ name: flavors.name }).from(flavors).where(eq(flavors.id, order.loyaltyFlavorId))
+    : []
+
+  return { order, lines, slot, loyaltyFlavor: reward?.name ?? null }
+}
+
+export type StampCard = {
+  stamps: number
+  /** The cookies behind the stamps on the current card, oldest first. */
+  photos: (string | null)[]
+}
+
+// Counted from the orders every time, so there is no balance to drift. An unpaid checkout
+// holds its stamps while it is pending, and gives them back when it expires.
+export async function getStampCard(accountId: string, tx: Pick<typeof db, 'select'> = db): Promise<StampCard> {
+  const bought = await tx
+    .select({ createdAt: orders.createdAt, quantity: orderItems.quantity, imageUrl: flavors.imageUrl })
+    .from(orderItems)
+    .innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .innerJoin(flavors, eq(flavors.id, orderItems.flavorId))
+    .where(and(eq(orders.userId, accountId), inArray(orders.status, [...COLLECTABLE])))
+    .orderBy(asc(orders.createdAt), asc(flavors.name))
+  const spent = await tx
+    .select({ id: orders.id })
+    .from(orders)
+    .where(
+      and(eq(orders.userId, accountId), isNotNull(orders.loyaltyFlavorId), ne(orders.status, 'expired')),
+    )
+
+  const earlier = bought.filter((row) => row.createdAt < STAMPS_SINCE).slice(0, 1)
+  const counted = bought.filter((row) => row.createdAt >= STAMPS_SINCE)
+  const earned = [
+    ...earlier.map((row) => row.imageUrl),
+    ...counted.flatMap((row) => Array<string | null>(row.quantity).fill(row.imageUrl)),
+  ]
+  const current = earned.slice(spent.length * CARD_SIZE)
+  return { stamps: current.length, photos: current.slice(0, CARD_SIZE) }
 }
 
 export type PublicOrder = {
@@ -245,6 +304,10 @@ export type PublicOrder = {
   totalCents: number
   pickupFeeCents: number
   freeCookieCount: number
+  /** The flavor a full stamp card paid for. */
+  loyaltyFlavor: string | null
+  /** Whether the order is on an account, and nothing about whose. */
+  onAccount: boolean
   pickupStartsAt: Date
   pickupEndsAt: Date
   lines: { name: string; quantity: number; unitPriceCents: number }[]
@@ -262,6 +325,8 @@ export async function getPublicOrder(orderCode: string): Promise<PublicOrder | n
     totalCents: found.order.totalCents,
     pickupFeeCents: found.order.pickupFeeCents,
     freeCookieCount: found.order.freeCookieCount,
+    loyaltyFlavor: found.loyaltyFlavor,
+    onAccount: found.order.userId !== null,
     pickupStartsAt: found.slot.startsAt,
     pickupEndsAt: found.slot.endsAt,
     lines: found.lines,
@@ -366,6 +431,9 @@ export async function releaseOrder(orderId: string): Promise<boolean> {
         orderCode: orders.orderCode,
         weekId: orders.weekId,
         pickupSlotId: orders.pickupSlotId,
+        userId: orders.userId,
+        usedAccountCookie: orders.usedAccountCookie,
+        loyaltyFlavorId: orders.loyaltyFlavorId,
       })
     if (!order) return false
 
@@ -373,6 +441,8 @@ export async function releaseOrder(orderId: string): Promise<boolean> {
       .select({ flavorId: orderItems.flavorId, quantity: orderItems.quantity })
       .from(orderItems)
       .where(eq(orderItems.orderId, order.id))
+
+    if (order.loyaltyFlavorId) lines.push({ flavorId: order.loyaltyFlavorId, quantity: 1 })
 
     for (const line of lines) {
       await tx
@@ -385,6 +455,11 @@ export async function releaseOrder(orderId: string): Promise<boolean> {
       .update(pickupSlots)
       .set({ bookedCount: sql`greatest(${pickupSlots.bookedCount} - 1, 0)` })
       .where(eq(pickupSlots.id, order.pickupSlotId))
+
+    // Nobody got the cookie, so the account can still use it.
+    if (order.usedAccountCookie && order.userId) {
+      await tx.update(users).set({ freeCookieUsedAt: null }).where(eq(users.id, order.userId))
+    }
 
     console.log('order_expired', { orderCode: order.orderCode })
     return true
@@ -572,6 +647,8 @@ export type PickupOrder = {
   cookieCount: number
   /** Cookies to put in the bag on the house, on top of what was paid for. */
   freeCookieCount: number
+  /** The flavor a full stamp card paid for. It goes in the bag too. */
+  loyaltyFlavor: string | null
   lines: { name: string; quantity: number }[]
 }
 
@@ -589,11 +666,13 @@ export async function listPickupDay(weekId: string): Promise<PickupSlotGroup[]> 
     .where(eq(pickupSlots.weekId, weekId))
     .orderBy(asc(pickupSlots.startsAt))
 
+  const reward = alias(flavors, 'reward')
   const rows = await db
     .select({
       id: orders.id,
       orderCode: orders.orderCode,
       status: orders.status,
+      loyaltyFlavor: reward.name,
       name: orders.name,
       phone: orders.phone,
       totalCents: orders.totalCents,
@@ -605,6 +684,7 @@ export async function listPickupDay(weekId: string): Promise<PickupSlotGroup[]> 
     .from(orders)
     .innerJoin(orderItems, eq(orderItems.orderId, orders.id))
     .innerJoin(flavors, eq(flavors.id, orderItems.flavorId))
+    .leftJoin(reward, eq(reward.id, orders.loyaltyFlavorId))
     .where(and(eq(orders.weekId, weekId), inArray(orders.status, [...COLLECTABLE])))
     .orderBy(asc(orders.createdAt), asc(flavors.name))
 
@@ -620,6 +700,7 @@ export async function listPickupDay(weekId: string): Promise<PickupSlotGroup[]> 
         phone: row.phone,
         totalCents: row.totalCents,
         freeCookieCount: row.freeCookieCount,
+        loyaltyFlavor: row.loyaltyFlavor,
         cookieCount: 0,
         lines: [],
         pickupSlotId: row.pickupSlotId,
